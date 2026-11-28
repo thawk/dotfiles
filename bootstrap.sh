@@ -470,10 +470,94 @@ generate_script_file() {
   done
 }
 
-list_plugins() {
-  if [ -e "$DOTFILES_LOCAL/enabled.txt" ]; then
-    cat "$DOTFILES_LOCAL/enabled.txt"
+# 从 README.md 的第一个非空行读取描述；约定该行是普通正文（不带 #）
+plugin_desc() {
+  local f="$1/README.md" first desc
+  [ -f "$f" ] || return 1
+  first=$(awk 'NF { print; exit }' "$f")
+  case "$first" in
+  "# "*) desc="${first#\# }" ;; # 兼容旧的 `# 描述` 写法
+  "#"*) return 1 ;;            # 多级标题不作为描述
+  *) desc="$first" ;;
+  esac
+  [ -n "$desc" ] || return 1
+  printf '%s\n' "$desc"
+}
+
+# 状态取自 enabled.txt 快照（上次 bootstrap 的结果），不做实时检查
+plugin_state() {
+  local name="$1"
+  if [ ! -e "$DOTFILES_LOCAL/enabled.txt" ]; then
+    echo "unknown"
+  elif grep -qxF -- "$name" "$DOTFILES_LOCAL/enabled.txt"; then
+    echo "enabled"
+  elif grep -qxF -- "# $name" "$DOTFILES_LOCAL/enabled.txt"; then
+    echo "disabled"
+  else
+    echo "unknown"
   fi
+}
+
+list_plugins() {
+  local missing_only="$1"
+  local dir name desc state i
+  local width=0 enabled=0 disabled=0 unknown=0 nodesc=0
+  local -a dirs=() names=() descs=() states=()
+
+  IFS=$'\n' read -r -d '' -a dirs < <(find "$DOTFILES_ROOT" -maxdepth 1 -type d ! -name '.*' | sort)
+
+  for dir in "${dirs[@]}"; do
+    name=$(basename "$dir")
+    state=$(plugin_state "$name")
+    if desc=$(plugin_desc "$dir"); then
+      :
+    else
+      desc="(无描述)"
+      nodesc=$((nodesc + 1))
+    fi
+    case "$state" in
+    enabled) enabled=$((enabled + 1)) ;;
+    disabled) disabled=$((disabled + 1)) ;;
+    *) unknown=$((unknown + 1)) ;;
+    esac
+    [ "${#name}" -gt "$width" ] && width="${#name}"
+    names+=("$name")
+    descs+=("$desc")
+    states+=("$state")
+  done
+
+  if [ -n "$missing_only" ]; then
+    printf '  %s modules without description:\n\n' "$nodesc"
+    for i in "${!names[@]}"; do
+      [ "${descs[$i]}" = "(无描述)" ] && printf '  %s\n' "${names[$i]}"
+    done
+    [ "$nodesc" -eq 0 ] && printf '  (none)\n'
+    return
+  fi
+
+  printf '  %s modules: %s enabled, %s disabled, %s without description' \
+    "${#names[@]}" "$enabled" "$disabled" "$nodesc"
+  [ "$unknown" -gt 0 ] && printf ', %s not recorded' "$unknown"
+  printf '\n'
+
+  if [ ! -e "$DOTFILES_LOCAL/enabled.txt" ]; then
+    printf '  hint: %s not found, run bootstrap.sh first\n' "$DOTFILES_LOCAL/enabled.txt"
+  fi
+  printf '\n'
+
+  for i in "${!names[@]}"; do
+    case "${states[$i]}" in
+    enabled) printf "  ${SUCCESS_FORMAT}●${RESET_FORMAT} " ;;
+    disabled) printf "  ${SKIP_FORMAT}○${RESET_FORMAT} " ;;
+    *) printf "  ${WARN_FORMAT}?${RESET_FORMAT} " ;;
+    esac
+    printf '%-*s  ' "$width" "${names[$i]}"
+    if [ "${descs[$i]}" = "(无描述)" ]; then
+      printf "${WARN_FORMAT}%s${RESET_FORMAT}\n" "${descs[$i]}"
+    else
+      printf '%s\n' "${descs[$i]}"
+    fi
+  done
 }
 
 update_subtrees() {
@@ -490,7 +574,8 @@ Usage: $(basename "$0") [options] [--]
 
     Options:
         -h|help                 Display this message
-        -l|list                 List plugins
+        -l|list                 List plugins with description
+            --missing           List plugins without description
         -u|update               Update subtrees
         -V|version              Display script version
         -v|verbose              Display more verbose log
@@ -502,6 +587,18 @@ Usage: $(basename "$0") [options] [--]
 DRY_RUN=
 VERBOSE=
 TARGET="$HOME"
+LIST_MISSING=
+
+# getopts 不支持长选项，先摘出 --missing
+args=()
+for arg in "$@"; do
+  if [ "$arg" = "--missing" ]; then
+    LIST_MISSING=1
+  else
+    args+=("$arg")
+  fi
+done
+set -- "${args[@]}"
 
 while getopts ":hluVvt:d" opt; do
   case $opt in
@@ -510,7 +607,7 @@ while getopts ":hluVvt:d" opt; do
     exit 0
     ;;
   l) # |list)
-    list_plugins
+    list_plugins "$LIST_MISSING"
     exit 0
     ;;
   u) # |update)
@@ -538,6 +635,12 @@ while getopts ":hluVvt:d" opt; do
   esac
 done
 shift $((OPTIND - 1))
+
+# --missing 可以单独使用，等价于 -l --missing
+if [ -n "$LIST_MISSING" ]; then
+  list_plugins "$LIST_MISSING"
+  exit 0
+fi
 
 if [ "${DRY_RUN}" = 'yes' ]; then
   info "!!! ${WARN_FORMAT}DRY RUN${RESET_FORMAT} !!!"

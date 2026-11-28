@@ -1,0 +1,1 @@
+Go 环境变量与 PATH（GOPATH/GOROOT）

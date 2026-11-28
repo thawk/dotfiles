@@ -1,3 +1,5 @@
+Karabiner-Elements 键盘映射配置（SpaceFn 生成器）
+
 ## How to use
 
 1. Run ``generate_cfg.py SpaceFn.yaml | pbcopy`` to copy the generated profile into clipboard
