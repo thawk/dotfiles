@@ -19,6 +19,8 @@ export DOTFILES_ROOT
 export DOTFILES_LOCAL="${XDG_CACHE_HOME:-$HOME/.cache}/dotfiles"
 export DOTFILES_ENV=${DOTFILES_ENV:-inet}
 
+INSTALL_INFO_FILE="$DOTFILES_LOCAL/install-info.txt"
+
 source "${DOTFILES_ROOT}/logging.sh"
 
 relpath() {
@@ -455,7 +457,73 @@ generate_files() {
   create_symlinks "${DOTFILES_ROOT}" "links.txt" "$@"
   create_symlinks "${DOTFILES_LOCAL}" "links_local.txt" .
 
+  write_install_info
+
   info "    ${SUCCESS_FORMAT}Done${RESET_FORMAT}"
+}
+
+write_install_info() {
+  [ "${DRY_RUN}" = 'yes' ] && return
+
+  local commit= commit_short= branch= subject= dirty=
+
+  if type git &>/dev/null && git -C "$DOTFILES_ROOT" rev-parse --git-dir &>/dev/null; then
+    commit=$(git -C "$DOTFILES_ROOT" rev-parse HEAD 2>/dev/null)
+    commit_short=$(git -C "$DOTFILES_ROOT" rev-parse --short HEAD 2>/dev/null)
+    branch=$(git -C "$DOTFILES_ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null)
+    subject=$(git -C "$DOTFILES_ROOT" log -1 --format='%s' 2>/dev/null)
+    if [ -n "$(git -C "$DOTFILES_ROOT" status --porcelain 2>/dev/null)" ]; then
+      dirty=yes
+    else
+      dirty=no
+    fi
+  fi
+
+  mkdir -p "$DOTFILES_LOCAL"
+  {
+    printf 'installed_at=%s\n' "$(date '+%Y-%m-%d %H:%M:%S %z')"
+    printf 'commit=%s\n' "$commit"
+    printf 'commit_short=%s\n' "$commit_short"
+    printf 'branch=%s\n' "$branch"
+    printf 'subject=%s\n' "$subject"
+    printf 'dirty=%s\n' "$dirty"
+    printf 'env=%s\n' "$DOTFILES_ENV"
+    printf 'target=%s\n' "$TARGET"
+  } >"$INSTALL_INFO_FILE"
+}
+
+install_info() {
+  local key="$1" k v
+  [ -f "$INSTALL_INFO_FILE" ] || return 1
+  while IFS='=' read -r k v; do
+    if [ "$k" = "$key" ]; then
+      printf '%s\n' "$v"
+      return 0
+    fi
+  done <"$INSTALL_INFO_FILE"
+  return 1
+}
+
+print_install_info() {
+  local at commit commit_short branch dirty
+
+  if [ ! -f "$INSTALL_INFO_FILE" ]; then
+    printf '  installed: (no record), run bootstrap.sh first\n'
+    return
+  fi
+
+  at=$(install_info installed_at)
+  commit=$(install_info commit)
+  commit_short=$(install_info commit_short)
+  branch=$(install_info branch)
+  dirty=$(install_info dirty)
+  [ -n "$commit_short" ] || commit_short="$commit"
+  [ -n "$commit_short" ] || commit_short=unknown
+  [ -n "$branch" ] || branch=unknown
+
+  printf '  installed: %s @ %s (%s' "$at" "$commit_short" "$branch"
+  [ "$dirty" = "yes" ] && printf ', dirty'
+  printf ')\n'
 }
 
 generate_script_file() {
@@ -543,6 +611,7 @@ list_plugins() {
   if [ ! -e "$DOTFILES_LOCAL/enabled.txt" ]; then
     printf '  hint: %s not found, run bootstrap.sh first\n' "$DOTFILES_LOCAL/enabled.txt"
   fi
+  print_install_info
   printf '\n'
 
   for i in "${!names[@]}"; do
@@ -558,6 +627,79 @@ list_plugins() {
       printf '%s\n' "${descs[$i]}"
     fi
   done
+}
+
+list_plugins_paged() {
+  if [ -t 1 ] && type less &>/dev/null; then
+    list_plugins "$@" | less -R -X -F
+  else
+    list_plugins "$@"
+  fi
+}
+
+show_info() {
+  local dir name state
+  local total=0 enabled=0 disabled=0 unknown=0 nodesc=0 links=0
+  local installed env target commit branch dirty subject commit_display
+  local -a dirs=()
+
+  IFS=$'\n' read -r -d '' -a dirs < <(find "$DOTFILES_ROOT" -maxdepth 1 -type d ! -name '.*' | sort)
+
+  for dir in "${dirs[@]}"; do
+    name=$(basename "$dir")
+    state=$(plugin_state "$name")
+    total=$((total + 1))
+    case "$state" in
+    enabled) enabled=$((enabled + 1)) ;;
+    disabled) disabled=$((disabled + 1)) ;;
+    *) unknown=$((unknown + 1)) ;;
+    esac
+    plugin_desc "$dir" >/dev/null || nodesc=$((nodesc + 1))
+  done
+
+  for name in links.txt links_local.txt; do
+    if [ -f "$DOTFILES_LOCAL/$name" ]; then
+      links=$((links + $(grep -cve '^$' "$DOTFILES_LOCAL/$name")))
+    fi
+  done
+
+  installed=$(install_info installed_at) || installed='(no record)'
+  env=$(install_info env) || env="$DOTFILES_ENV"
+  target=$(install_info target) || target="$TARGET"
+  commit=$(install_info commit)
+  branch=$(install_info branch)
+  dirty=$(install_info dirty)
+  subject=$(install_info subject)
+  [ -n "$commit" ] || commit=unknown
+  [ -n "$branch" ] || branch=unknown
+
+  if [ "$commit" = "unknown" ] && [ "$branch" = "unknown" ]; then
+    commit_display="unknown"
+  else
+    commit_display="$commit ($branch"
+    [ "$dirty" = "yes" ] && commit_display="$commit_display, dirty"
+    commit_display="$commit_display)"
+  fi
+
+  printf '  Installation\n'
+  printf '    %-10s %s\n' 'root' "$DOTFILES_ROOT"
+  printf '    %-10s %s\n' 'cache' "$DOTFILES_LOCAL"
+  printf '    %-10s %s\n' 'target' "$target"
+  printf '    %-10s %s\n' 'env' "$env"
+  printf '    %-10s %s\n' 'installed' "$installed"
+  printf '    %-10s %s\n' 'commit' "$commit_display"
+  [ -n "$subject" ] && printf '    %-10s %s\n' 'subject' "$subject"
+
+  printf '\n  Modules\n'
+  printf '    %s total: %s enabled, %s disabled, %s not recorded, %s without description\n' \
+    "$total" "$enabled" "$disabled" "$unknown" "$nodesc"
+
+  printf '\n  Links\n'
+  printf '    %s managed\n' "$links"
+
+  if [ ! -f "$INSTALL_INFO_FILE" ]; then
+    printf '\n  hint: %s not found, run bootstrap.sh first\n' "$INSTALL_INFO_FILE"
+  fi
 }
 
 update_subtrees() {
@@ -576,6 +718,7 @@ Usage: $(basename "$0") [options] [--]
         -h|help                 Display this message
         -l|list                 List plugins with description
             --missing           List plugins without description
+        -i|info                 Display install info and module statistics
         -u|update               Update subtrees
         -V|version              Display script version
         -v|verbose              Display more verbose log
@@ -588,26 +731,31 @@ DRY_RUN=
 VERBOSE=
 TARGET="$HOME"
 LIST_MISSING=
+SHOW_INFO=
 
-# getopts 不支持长选项，先摘出 --missing
+# getopts 不支持长选项，先摘出 --missing 和 --info
 args=()
 for arg in "$@"; do
-  if [ "$arg" = "--missing" ]; then
-    LIST_MISSING=1
-  else
-    args+=("$arg")
-  fi
+  case "$arg" in
+  --missing) LIST_MISSING=1 ;;
+  --info) SHOW_INFO=1 ;;
+  *) args+=("$arg") ;;
+  esac
 done
 set -- "${args[@]}"
 
-while getopts ":hluVvt:d" opt; do
+while getopts ":hluiVvt:d" opt; do
   case $opt in
   h) # |help)
     echo_usage
     exit 0
     ;;
   l) # |list)
-    list_plugins "$LIST_MISSING"
+    list_plugins_paged "$LIST_MISSING"
+    exit 0
+    ;;
+  i) # |info)
+    show_info
     exit 0
     ;;
   u) # |update)
@@ -636,9 +784,14 @@ while getopts ":hluVvt:d" opt; do
 done
 shift $((OPTIND - 1))
 
+if [ -n "$SHOW_INFO" ]; then
+  show_info
+  exit 0
+fi
+
 # --missing 可以单独使用，等价于 -l --missing
 if [ -n "$LIST_MISSING" ]; then
-  list_plugins "$LIST_MISSING"
+  list_plugins_paged "$LIST_MISSING"
   exit 0
 fi
 
