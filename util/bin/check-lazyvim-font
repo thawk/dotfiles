@@ -377,15 +377,40 @@ if [[ -z "$TERMINAL_TYPE" ]]; then
 fi
 
 echo "=== LazyVim 特殊字符支持检查 ==="
-echo "请观察以下字符是否显示为图标，而非方块、问号（ ）或空白。"
+echo "请观察以下字符是否显示为图标，而非方块、问号或空白。"
 echo ""
 
-# Unicode 码点，覆盖 LazyVim UI / nvim-web-devicons / mini.icons 常见图标
-echo -e "\ue700 \ue702 \ue703 \ue704 \ue70e \ue70f \ue710 \ue712 \ue713 \ue714"
-echo -e "\ue5ff \ue5fb \ue5fc \ue5fd \ue5fe \ue601"
-echo -e "\ue702 \ue703 \ue704 \ue706 \ue707 \ue708"
-echo -e "\ue5f0 \ue5f1 \ue5f2 \ue5f3 \ue5f4 \ue5f5"
-echo -e "\ue0b0 \ue0b2 \ue0b6 \ue0b8 \ue0a0 \ue0a2"
+# 按图标来源分组，覆盖 LazyVim（mini.icons）、nvim-web-devicons、
+# LazyVim UI 以及 lualine / bufferline 实际会用到的图标
+
+# 按终端显示宽度补空格：ASCII 记 1 列，中文/全角字符记 2 列
+display_width() {
+  local bytes multibyte
+  bytes=$(printf '%s' "$1" | LC_ALL=C wc -c)
+  multibyte=$(printf '%s' "$1" | LC_ALL=C tr -d '\000-\177' | wc -c)
+  echo $(((bytes - multibyte) + (multibyte / 3) * 2))
+}
+
+# 输出一行：左侧中文说明，右侧待测字符，说明部分按显示宽度对齐
+print_icon_row() {
+  local label=$1 glyphs=$2 pad spaces
+  pad=$((ICON_LABEL_COLUMN - $(display_width "$label")))
+  ((pad < 1)) && pad=1
+  spaces=$(printf '%*s' "$pad" '')
+  echo -e "${label}${spaces}${glyphs}"
+}
+
+ICON_LABEL_COLUMN=36
+
+print_icon_row "文件与文件夹（mini.icons）：" "\U000f024b \U000f0214 \U000f107f \U000f069d \U000f024d \U000f024c \ue5fb \ue5fd \ue5ff \ue5fa"
+print_icon_row "文件类型（devicons/seti/custom）：" "\ue7c5 \ue7ba \ue71d \ue628 \ue627 \ue60a \ue6b2 \ue633 \uf31a \uf4ed"
+print_icon_row "品牌图标（nvim-web-devicons）：" "\ue700 \ue702 \ue703 \ue704 \ue70e \ue70f \ue710 \ue712 \ue713 \ue714"
+print_icon_row "LSP 符号（Codicons）：" "\uea8a \ueb5b \uea95 \uea8c \uea8b \uea92 \uea8f \ueb62 \ueb64 \uea96"
+print_icon_row "界面与诊断（Font Awesome）：" "\uf057 \uf071 \uf05a \uf0eb \uf059 \uf06a \uf002 \uf15b \uf022 \uf005"
+print_icon_row "操作与状态（Octicons）：" "\uf423 \uf460 \uf4b8 \uf401 \uf46f \uf43a \uf487 \uf4b7 \uf426 \uf408"
+print_icon_row "系统图标（MDI，U+F0000+）：" "\U000f0032 \U000f0035 \U000f033d \U000f05b3 \U000f0548 \U000f08da \U000f08c7 \U000f1105"
+print_icon_row "Powerline 分隔符：" "\ue0b0 \ue0b2 \ue0b6 \ue0b8 \ue0a0 \ue0a2"
+print_icon_row "其他（Weather/FAE）：" "\ue348 \ue27d \ue299"
 echo ""
 
 echo "--- 当前字体检测 ---"
