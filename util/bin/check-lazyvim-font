@@ -1,0 +1,434 @@
+#!/usr/bin/env bash
+# check-lazyvim-font
+#
+# 检查 LazyVim 常用图标字符的显示情况，并尽量识别当前终端字体。
+# tmux 只是字节转发层，不感知字体，而且会把 TERM_PROGRAM 覆盖成 tmux；
+# 用 -t 指定外层终端类型，即可在 tmux 内通过终端特有的方式读取字体。
+
+PROG=$(basename "$0")
+
+usage() {
+  cat <<EOF
+用法: $PROG [-t|--terminal <类型>]
+
+  -t, --terminal <类型>  指定外层终端类型。默认 auto（按环境自动判断）。
+                         在 tmux 内自动判断会失效（TERM_PROGRAM 被覆盖为 tmux），
+                         此时应显式指定，例如: $PROG -t iterm2
+                         可选值: auto, iterm2, wezterm, kitty, ghostty,
+                                 alacritty, wt, vscode, none
+  -h, --help             显示本帮助
+EOF
+}
+
+trim() {
+  local s=$1
+  s=${s#"${s%%[![:space:]]*}"}
+  s=${s%"${s##*[![:space:]]}"}
+  printf '%s' "$s"
+}
+
+unquote() {
+  local s=$1
+  s=${s#\"}
+  s=${s%\"}
+  s=${s#\'}
+  s=${s%\'}
+  printf '%s' "$s"
+}
+
+normalize_terminal_type() {
+  case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in
+  auto) echo auto ;;
+  iterm | iterm2 | iterm.app | iterm2.app) echo iterm2 ;;
+  wezterm) echo wezterm ;;
+  kitty) echo kitty ;;
+  ghostty) echo ghostty ;;
+  alacritty) echo alacritty ;;
+  wt | windowsterminal | windows-terminal | windows_terminal) echo wt ;;
+  vscode | vs-code | code) echo vscode ;;
+  none) echo none ;;
+  *) echo "" ;;
+  esac
+}
+
+# 根据环境变量判断外层终端。tmux 内 TERM_PROGRAM 不可信，
+# 优先使用各终端自己注入的环境变量。
+detect_terminal_type() {
+  if [[ -n "${KITTY_WINDOW_ID:-}" ]]; then
+    echo kitty
+  elif [[ -n "${WEZTERM_EXECUTABLE:-}${WEZTERM_PANE:-}" ]]; then
+    echo wezterm
+  elif [[ -n "${GHOSTTY_RESOURCES_DIR:-}" ]]; then
+    echo ghostty
+  elif [[ -n "${ALACRITTY_LOG:-}${ALACRITTY_SOCKET:-}" ]]; then
+    echo alacritty
+  elif [[ "${TERM_PROGRAM:-}" == "iTerm.app" ]]; then
+    echo iterm2
+  elif [[ -n "${WT_SESSION:-}" ]]; then
+    echo wt
+  elif [[ "${TERM_PROGRAM:-}" == "vscode" ]]; then
+    echo vscode
+  else
+    echo unknown
+  fi
+}
+
+# 按 tty 在 iTerm2 中查找会话所属的 Profile（tmux 内也能精确定位外层会话）
+iterm2_profile_for_tty() {
+  local target_tty=$1
+  osascript - "$target_tty" 2>/dev/null <<'APPLESCRIPT'
+on run argv
+  set targetTTY to item 1 of argv
+  tell application "iTerm2"
+    repeat with w in windows
+      repeat with t in tabs of w
+        repeat with s in sessions of t
+          try
+            if tty of s is targetTTY then return profile name of s
+          end try
+        end repeat
+      end repeat
+    end repeat
+  end tell
+  return ""
+end run
+APPLESCRIPT
+}
+
+detect_iterm2() {
+  local plist="$HOME/Library/Preferences/com.googlecode.iterm2.plist"
+  local profile="" client_tty="" source=""
+  local count idx name normal_font use_non_ascii non_ascii_font font_str
+
+  if [[ "$(uname -s)" != "Darwin" ]]; then
+    echo "iTerm2: 仅在 macOS 上可用（当前系统: $(uname -s)）"
+    return 1
+  fi
+
+  if [[ ! -f "$plist" ]]; then
+    echo "iTerm2: 未找到配置文件 $plist"
+    return 1
+  fi
+
+  if [[ ! -x /usr/libexec/PlistBuddy ]]; then
+    echo "iTerm2: 缺少 PlistBuddy，无法读取字体"
+    return 1
+  fi
+
+  if ! command -v osascript >/dev/null 2>&1; then
+    echo "iTerm2: 缺少 osascript，无法确定当前 Profile"
+    return 1
+  fi
+
+  # tmux 内先用 tmux 客户端 tty 精确匹配 iTerm2 会话，避免受“当前窗口”影响
+  if [[ -n "${TMUX:-}" ]] && command -v tmux >/dev/null 2>&1; then
+    client_tty=$(tmux display-message -p '#{client_tty}' 2>/dev/null)
+    if [[ -n "$client_tty" ]]; then
+      profile=$(iterm2_profile_for_tty "$client_tty")
+      if [[ -n "$profile" ]]; then
+        source="tmux 客户端 $client_tty"
+      fi
+    fi
+  fi
+
+  if [[ -z "$profile" ]]; then
+    profile=$(osascript -e 'tell application "iTerm2" to profile name of current session of current window' 2>/dev/null)
+    if [[ -n "$profile" ]]; then
+      source="iTerm2 当前会话"
+    fi
+  fi
+
+  if [[ -z "$profile" ]]; then
+    echo "iTerm2: 无法通过 AppleScript 获取当前 Profile 名称"
+    return 1
+  fi
+
+  count=$(/usr/libexec/PlistBuddy -c "Print :New\ Bookmarks:" "$plist" 2>/dev/null | grep -c "Guid")
+
+  for ((idx = 0; idx < count; idx++)); do
+    name=$(/usr/libexec/PlistBuddy -c "Print :New\ Bookmarks:$idx:Name:" "$plist" 2>/dev/null)
+    if [[ "$name" != "$profile" ]]; then
+      continue
+    fi
+
+    normal_font=$(/usr/libexec/PlistBuddy -c "Print :New\ Bookmarks:$idx:Normal\ Font:" "$plist" 2>/dev/null)
+    use_non_ascii=$(/usr/libexec/PlistBuddy -c "Print :New\ Bookmarks:$idx:Use\ Non-ASCII\ Font:" "$plist" 2>/dev/null)
+
+    font_str="$normal_font"
+    if [[ "$use_non_ascii" == "true" ]]; then
+      non_ascii_font=$(/usr/libexec/PlistBuddy -c "Print :New\ Bookmarks:$idx:Non\ Ascii\ Font:" "$plist" 2>/dev/null)
+      if [[ "$non_ascii_font" != "$normal_font" ]]; then
+        font_str="$normal_font / $non_ascii_font (非 ASCII)"
+      fi
+    fi
+
+    echo "iTerm2 (Profile: ${profile}，来源: ${source}) 字体: ${font_str}"
+    return 0
+  done
+
+  echo "iTerm2: 在配置文件中未找到与当前 Profile「${profile}」匹配的条目"
+  return 1
+}
+
+detect_wezterm() {
+  local bin out name
+  bin=$(command -v wezterm 2>/dev/null)
+  if [[ -z "$bin" && -x /Applications/WezTerm.app/Contents/MacOS/wezterm ]]; then
+    bin=/Applications/WezTerm.app/Contents/MacOS/wezterm
+  fi
+
+  if [[ -z "$bin" ]]; then
+    echo "WezTerm: 找不到 wezterm 命令，无法读取字体配置"
+    return 1
+  fi
+
+  out=$("$bin" ls-fonts 2>/dev/null)
+  if [[ -z "$out" ]]; then
+    echo "WezTerm: 执行 wezterm ls-fonts 失败"
+    return 1
+  fi
+
+  name=$(printf '%s\n' "$out" | sed -n 's/.*wezterm\.font("\([^"]*\)".*/\1/p' | head -n 1)
+  if [[ -z "$name" ]]; then
+    name=$(printf '%s\n' "$out" | awk '/Primary font:/{getline; print; exit}')
+    name=$(unquote "$(trim "$name")")
+  fi
+  if [[ -z "$name" ]]; then
+    echo "WezTerm: 未能从 wezterm ls-fonts 输出中解析出字体名"
+    return 1
+  fi
+
+  echo "WezTerm 字体（配置）: $name"
+}
+
+detect_kitty() {
+  local cfg="${XDG_CONFIG_HOME:-$HOME/.config}/kitty/kitty.conf"
+  local font
+
+  if [[ ! -f "$cfg" ]]; then
+    echo "kitty: 未找到配置文件 $cfg"
+    return 1
+  fi
+
+  font=$(awk '
+    /^[[:space:]]*font_family[[:space:]]/ {
+      line = $0
+      sub(/^[[:space:]]*font_family[[:space:]]+/, "", line)
+      sub(/[[:space:]]*#.*$/, "", line)
+      print line
+    }' "$cfg" | tail -n 1)
+
+  font=$(unquote "$(trim "$font")")
+  if [[ -z "$font" ]]; then
+    echo "kitty: 配置中未找到 font_family（可能使用默认字体或来自 include 的文件）"
+    return 1
+  fi
+
+  echo "kitty 字体（配置）: $font"
+}
+
+detect_ghostty() {
+  local cfg="${XDG_CONFIG_HOME:-$HOME/.config}/ghostty/config"
+  local font
+
+  if [[ ! -f "$cfg" ]]; then
+    echo "Ghostty: 未找到配置文件 $cfg"
+    return 1
+  fi
+
+  font=$(awk -F= '
+    {
+      key = $1
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", key)
+      if (key == "font-family") {
+        value = $2
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)
+        print value
+      }
+    }' "$cfg" | tail -n 1)
+
+  font=$(unquote "$(trim "$font")")
+  if [[ -z "$font" ]]; then
+    echo "Ghostty: 配置中未找到 font-family（可能使用默认字体）"
+    return 1
+  fi
+
+  echo "Ghostty 字体（配置）: $font"
+}
+
+detect_alacritty() {
+  local dir="${XDG_CONFIG_HOME:-$HOME/.config}/alacritty"
+  local file="" font=""
+
+  for f in "$dir/alacritty.toml" "$HOME/.alacritty.toml" "$dir/alacritty.yml" "$HOME/.alacritty.yml"; do
+    if [[ -f "$f" ]]; then
+      file=$f
+      break
+    fi
+  done
+
+  if [[ -z "$file" ]]; then
+    echo "Alacritty: 未找到配置文件（$dir/alacritty.toml 或 ~/.alacritty.toml）"
+    return 1
+  fi
+
+  case "$file" in
+  *.toml)
+    font=$(awk '
+        /^[[:space:]]*\[/ { in_section = ($0 ~ /^[[:space:]]*\[font\.normal\][[:space:]]*$/) }
+        in_section && /^[[:space:]]*family[[:space:]]*=/ {
+          line = $0
+          sub(/^[^=]*=[[:space:]]*/, "", line)
+          print line
+          exit
+        }' "$file")
+    ;;
+  *)
+    font=$(awk '
+        /^[[:space:]]*font:/ { in_font = 1; next }
+        in_font && /^[[:space:]]*normal:/ { in_normal = 1; next }
+        in_font && in_normal && /^[[:space:]]*family:[[:space:]]*/ {
+          line = $0
+          sub(/^[[:space:]]*family:[[:space:]]*/, "", line)
+          print line
+          exit
+        }' "$file")
+    ;;
+  esac
+
+  font=$(unquote "$(trim "$font")")
+  if [[ -z "$font" ]]; then
+    echo "Alacritty: $file 中未找到 [font.normal] 的 family"
+    return 1
+  fi
+
+  echo "Alacritty 字体（配置: ${file}）: ${font}"
+}
+
+detect_vscode() {
+  local settings="" font f
+
+  for f in "$HOME/Library/Application Support/Code/User/settings.json" \
+    "${XDG_CONFIG_HOME:-$HOME/.config}/Code/User/settings.json"; do
+    if [[ -f "$f" ]]; then
+      settings=$f
+      break
+    fi
+  done
+
+  if [[ -z "$settings" ]]; then
+    echo "VS Code: 未找到用户设置文件 settings.json"
+    return 1
+  fi
+
+  # settings.json 可能跨行，先把换行压平；JSON 中的 // 注释不影响这里的按键名匹配
+  font=$(tr '\n' ' ' <"$settings" |
+    grep -o '"terminal\.integrated\.fontFamily"[[:space:]]*:[[:space:]]*"[^"]*"' |
+    tail -n 1 | sed 's/.*:[[:space:]]*"//; s/"$//')
+
+  if [[ -z "$font" ]]; then
+    echo "VS Code: settings.json 中未设置 terminal.integrated.fontFamily（可能使用默认字体）"
+    return 1
+  fi
+
+  echo "VS Code 终端字体（配置）: $font"
+}
+
+detect_wt() {
+  echo "Windows Terminal: 无法从 Shell 内部获取当前 Profile 正在渲染的字体。"
+  echo "Windows Terminal 没有提供可供 Shell 查询运行时字体的接口。"
+  return 1
+}
+
+TERMINAL_TYPE=auto
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+  -t | --terminal)
+    if [[ $# -lt 2 ]]; then
+      echo "错误: $1 需要一个终端类型参数" >&2
+      exit 2
+    fi
+    TERMINAL_TYPE=$2
+    shift 2
+    ;;
+  --terminal=*)
+    TERMINAL_TYPE=${1#*=}
+    shift
+    ;;
+  -h | --help)
+    usage
+    exit 0
+    ;;
+  *)
+    echo "错误: 未知参数: $1" >&2
+    usage >&2
+    exit 2
+    ;;
+  esac
+done
+
+RAW_TERMINAL_TYPE=$TERMINAL_TYPE
+TERMINAL_TYPE=$(normalize_terminal_type "$TERMINAL_TYPE")
+if [[ -z "$TERMINAL_TYPE" ]]; then
+  echo "错误: 未知的终端类型: $RAW_TERMINAL_TYPE" >&2
+  echo "可选值: auto, iterm2, wezterm, kitty, ghostty, alacritty, wt, vscode, none" >&2
+  exit 2
+fi
+
+echo "=== LazyVim 特殊字符支持检查 ==="
+echo "请观察以下字符是否显示为图标，而非方块、问号（ ）或空白。"
+echo ""
+
+# Unicode 码点，覆盖 LazyVim UI / nvim-web-devicons / mini.icons 常见图标
+echo -e "\ue700 \ue702 \ue703 \ue704 \ue70e \ue70f \ue710 \ue712 \ue713 \ue714"
+echo -e "\ue5ff \ue5fb \ue5fc \ue5fd \ue5fe \ue601"
+echo -e "\ue702 \ue703 \ue704 \ue706 \ue707 \ue708"
+echo -e "\ue5f0 \ue5f1 \ue5f2 \ue5f3 \ue5f4 \ue5f5"
+echo -e "\ue0b0 \ue0b2 \ue0b6 \ue0b8 \ue0a0 \ue0a2"
+echo ""
+
+echo "--- 当前字体检测 ---"
+
+TARGET_TYPE=$TERMINAL_TYPE
+if [[ "$TARGET_TYPE" == "auto" ]]; then
+  TARGET_TYPE=$(detect_terminal_type)
+  if [[ "$TARGET_TYPE" == "unknown" ]]; then
+    TARGET_TYPE=""
+  else
+    echo "终端类型: ${TARGET_TYPE}（自动判断）"
+  fi
+else
+  echo "终端类型: ${TARGET_TYPE}（通过 -t 指定）"
+fi
+
+FONT_FOUND=0
+
+case "$TARGET_TYPE" in
+iterm2) if detect_iterm2; then FONT_FOUND=1; fi ;;
+wezterm) if detect_wezterm; then FONT_FOUND=1; fi ;;
+kitty) if detect_kitty; then FONT_FOUND=1; fi ;;
+ghostty) if detect_ghostty; then FONT_FOUND=1; fi ;;
+alacritty) if detect_alacritty; then FONT_FOUND=1; fi ;;
+vscode) if detect_vscode; then FONT_FOUND=1; fi ;;
+wt) detect_wt ;;
+none) echo "已按 -t none 跳过终端字体检测。" ;;
+"") : ;;
+esac
+
+# ---- 无法获取的环境：明确说明 ----
+if [[ $FONT_FOUND -eq 0 && -z "$TARGET_TYPE" ]]; then
+  if [[ -n "${TMUX:-}" ]]; then
+    echo "tmux: 无法自动判断外层终端类型（tmux 会把 TERM_PROGRAM 覆盖为 tmux）。"
+    echo "tmux 只是字节转发层，不感知字体；可用 -t 指定外层终端，例如: $PROG -t iterm2"
+  else
+    echo "无法自动获取当前终端字体（终端类型: ${TERM_PROGRAM:-未知}）。"
+    echo "Shell 无法查询大多数终端模拟器正在使用的字体；可用 -t 指定终端类型。"
+  fi
+  echo "可用 -t 指定终端类型: iterm2 / wezterm / kitty / ghostty / alacritty / vscode"
+fi
+
+echo ""
+echo "=== 说明 ==="
+echo "若图标显示异常：请确认终端字体为 Nerd Font（名称通常含 \"Nerd\" 或 \"NF\"）。"
+echo "tmux 内显示异常时，优先检查 tmux 的 default-terminal 设置（建议 tmux-256color）。"
