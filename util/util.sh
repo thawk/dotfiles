@@ -33,16 +33,23 @@ resetproxy() {
 cdd() {
   if type tmux &>/dev/null; then
     # 如果当前tmux session名称正好是$DOTFILES_SRC_ROOT下的目录名，则进入该目录
-    local proj_name
-    local src_root
-
-    proj_name="$(tmux display-message -p '#S')"
-    src_root="${DOTFILES_SRC_ROOT:-$HOME/workspace}"
-
-    if [[ -d "${src_root}/${proj_name}" ]]; then
-      cd "${src_root}/${proj_name}" || return
-      return
+    local proj_name="$(tmux display-message -p '#S')"
+    local src_roots_str="${DOTFILES_SRC_ROOT:-$HOME/workspace}"
+    local src_roots=()
+    if [[ -n "$ZSH_VERSION" ]]; then
+      IFS=':' read -rA src_roots <<<"$src_roots_str"
+    else
+      IFS=':' read -ra src_roots <<<"$src_roots_str"
     fi
+
+    local src_root
+    for src_root in "${src_roots[@]}"; do
+      [[ -z "$src_root" ]] && continue
+      if [[ -d "${src_root}/${proj_name}" ]]; then
+        cd "${src_root}/${proj_name}" || return
+        return
+      fi
+    done
 
     if [[ -d "${HOME}/${proj_name}" ]]; then
       cd "${HOME}/${proj_name}" || return
