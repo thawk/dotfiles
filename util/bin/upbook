@@ -49,7 +49,13 @@ echo "Uploading $# file(s) to '$url'..."
 
 while [[ $# -gt 0 ]]; do
     printf "  Uploading \"%s\"\n  " "$1"
-    curl -F "Filename=$(basename "$1")" -F "Filedata=@$1" -F "Upload=Submit Query" "$url/test.php?action=addBook"
+    # curl -F 会把文件名中的 , ; " 当作分隔符/转义符，需要加双引号并转义其中的 \ 和 "
+    name=$(basename "$1")
+    quoted_name=${name//\\/\\\\}
+    quoted_name=${quoted_name//\"/\\\"}
+    quoted_file=${1//\\/\\\\}
+    quoted_file=${quoted_file//\"/\\\"}
+    curl -F "Filename=\"$quoted_name\"" -F "Filedata=@\"$quoted_file\"" -F "Upload=Submit Query" "$url/test.php?action=addBook"
     printf "\n"
     shift 1
 done
